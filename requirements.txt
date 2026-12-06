@@ -1,0 +1,17 @@
+numpy
+pandas
+scipy
+scikit-learn
+simpy
+SALib
+lightgbm
+fastapi
+uvicorn
+pydantic
+sqlalchemy
+psycopg2-binary
+streamlit
+plotly
+requests
+httpx
+pytest
