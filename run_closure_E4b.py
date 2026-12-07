@@ -19,9 +19,9 @@ SPECS = [("S0", "S0", {}), ("S2", "S2", dict(N=6)), ("S3", "S3", dict(N=6)),
 
 
 def job(a):
-    label, S, kw, cl, sd = a
-    r = Sim(replace(Config(), closure_prob=cl, **kw), sd, S).run()
-    return dict(label=label, closure=cl, seed=sd, **r)
+    label, S, kw, cl, ref_share, sd = a
+    r = Sim(replace(Config(), closure_prob=cl, ref_share=ref_share, **kw), sd, S).run()
+    return dict(label=label, closure=cl, ref_share=ref_share, seed=sd, **r)
 
 
 def main():
@@ -30,7 +30,8 @@ def main():
     if os.path.exists(PATH) and not a.force:
         print("exists:", PATH, "(use --force to rerun)"); return
     os.makedirs(OUT, exist_ok=True)
-    jobs = [(l, S, kw, cl, sd) for cl in CLOSURES for (l, S, kw) in SPECS for sd in SEEDS]
+    jobs = [(l, S, kw, cl, ref_share, sd) for ref_share in REF_SHARES for cl in CLOSURES
+            for (l, S, kw) in SPECS for sd in SEEDS]
     with Pool(a.workers) as pl:
         rows = pl.map(job, jobs, chunksize=15)
     with open(PATH, "w", newline="") as f:

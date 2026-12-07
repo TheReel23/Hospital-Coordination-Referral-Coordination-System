@@ -38,6 +38,9 @@ CAP = [list(d[3]) for d in DESTS]
 PROVIDERS = {t: [d for d in range(ND) if CAP[d][TIDX[t]] > 0] for t in TYPES}
 DETOUR, SPEED = 1.8, 25.0
 CLOSURE_FACTOR = 3.0   # ASSUMED: closed link => detour/clearance triples travel time      # ASSUMED terrain factor and mean speed (km/h)
+REGISTER_REF_SHARE = 0.10
+SENSITIVITY_REF_SHARE = 0.40
+REF_SHARES = (REGISTER_REF_SHARE, SENSITIVITY_REF_SHARE)
 
 
 def _hav(a, b):
@@ -56,7 +59,7 @@ class Config:
     horizon_days: float = 60.0
     warmup_days: float = 10.0
     offered_load: float = 0.70     # a: offered load ratio per bed pool
-    ref_share: float = 0.40        # phi: share of offered load that is referral traffic
+    ref_share: float = REGISTER_REF_SHARE  # phi: register-base share of offered load that is referral traffic
     los_scale: float = 1.0
     cv_los: float = 1.0
     diurnal_amp: float = 0.30
@@ -153,6 +156,24 @@ def feat_vec(rep, age, delta, adj, cap, hod, ti):
             1.0 if ti == 0 else 0.0, 1.0 if ti == 1 else 0.0, 1.0 if ti == 2 else 0.0]
 
 
+def forecast_free_probability(pred, rep, age, delta, adj, cap, hod, pool_key):
+    """Use the same half-hour and three-hour feature buckets for simulation and API forecasts."""
+    key = (rep, int(age * 2), int(delta * 2), adj, pool_key, int(hod // 3))
+    memo = pred._memo
+    if key not in memo:
+        features = feat_vec(
+            rep,
+            (key[1] + 0.5) / 2,
+            (key[2] + 0.5) / 2,
+            adj,
+            cap,
+            key[5] * 3 + 1.5,
+            pool_key % 3,
+        )
+        memo[key] = float(pred.hgb.predict_proba([features])[0][1])
+    return memo[key]
+
+
 class Sim:
     def __init__(self, cfg, seed, strategy, pred=None, log=False, strat_seed=None):
         self.cfg, self.seed, self.S = cfg, seed, strategy
@@ -173,14 +194,14 @@ class Sim:
         S = self.S
         if S == "S1" or (S in ("S2", "S5") and self.cfg.N == 0):
             return CAP[d][ti] - self.occ[d][ti]          # live, blind to in-flight patients
-        if S == "S3" and self.cfg.N == 0:
+        if S in ("S3", "S3-soft") and self.cfg.N == 0:
             return CAP[d][ti] - self.occ[d][ti] - self.intr[d][ti]   # oracle: live + in-flight
         live0 = self.cfg.N == 0
         rep = CAP[d][ti] - self.occ[d][ti] if live0 else self.rep_free[d][ti]
         if S in ("S2", "S5", "S4p"):
             return rep
         adj = rep - self.intr[d][ti] - (0 if live0 else self.inflt[d][ti])
-        if S == "S3":
+        if S in ("S3", "S3-soft"):
             return adj
         age = 0.0 if live0 else now - self.rep_time[d]
         if S == "S4a":
@@ -197,14 +218,7 @@ class Sim:
             mu, sc, w, b = self.pred.lr
             z = b + sum(((x - m) / s) * wi for x, m, s, wi in zip(v, mu, sc, w))
             return 1.0 / (1.0 + math.exp(-z))
-        key = (rep, int(age * 2), int(tt * 2), a_adj, d * 3 + ti, int(hod // 3))
-        memo = self.pred._memo
-        if key in memo:
-            return memo[key]
-        v = feat_vec(rep, (key[1] + 0.5) / 2, (key[2] + 0.5) / 2, a_adj, c, key[5] * 3 + 1.5, ti)
-        pr = float(self.pred.hgb.predict_proba([v])[0][1])
-        memo[key] = pr
-        return pr
+        return forecast_free_probability(self.pred, rep, age, tt, a_adj, c, hod, d * 3 + ti)
 
     def choose(self, pid, node, now):
         S, cfg = self.S, self.cfg
@@ -223,11 +237,14 @@ class Sim:
         nearest = min(cands)
         if S == "S0" or self.comply[pid] >= cfg.compliance:
             return nearest[1], nearest[0]
-        if S in ("S4a", "S4g", "S4h"):
+        if S in ("S3-soft", "S4a", "S4g", "S4h"):
             best = None
             for tt, d in cands:
                 e = self.est_free(d, ti, now, tt)
-                if S == "S4a":
+                if S == "S3-soft":
+                    p_free = min(1.0, max(0.0, e / CAP[d][ti]))
+                    sc = tt + cfg.pen * (1 - p_free)
+                elif S == "S4a":
                     sc = tt + cfg.pen * (1 - min(1.0, e))
                 else:
                     sc = tt + cfg.pen * (1 - e)

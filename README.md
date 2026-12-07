@@ -24,16 +24,16 @@ referral_sim_core.py, run_experiments_E1_E2_E4.py, test_referral_sim.py
 | herding.py | herding index |
 | run_closure_E4b.py | monsoon closures for S0, S2, S3, S5 and the information-free spreader (S5 with every report lost), closure 0 to 0.25; `--force` reruns |
 | run_all.py | the whole pipeline in order (see above) |
-| predictors_io.py, train_forecaster.py | LightGBM/logistic forecasters; `python train_forecaster.py [load]` |
+| predictors_io.py, train_forecaster.py | LightGBM/logistic forecasters; `python train_forecaster.py [load] [referral_share]` |
 
 ## Experiments (each prints or writes to ./results; long ones are resumable)
 | Command | Time | What |
 |---|---|---|
-| python train_forecaster.py ; train_forecaster.py 0.5 ; train_forecaster.py 0.9 | 2 min each | forecasters per demand level |
+| python train_forecaster.py ; train_forecaster.py 0.5 ; train_forecaster.py 0.9 (repeat with referral share 0.4) | 2 min each | forecasters per load and referral share; default register share is 0.10, 0.40 is sensitivity |
 | python run_experiment_E3.py ; python analyse_E3.py | 12 min | forecast vs stale |
 | python run_ablation_E3b.py | 4 min | report attribution (see warning in tables) |
 | python run_experiment_E3c.py ; analyse_E3c.py ; analyse_E3d.py | 5 min | information-free baselines |
-| python run_experiment_E3e.py ; python run_threshold_sweep.py | 4 + 3 min | forecaster under hard rule; tau sweep |
+| python run_experiment_E3e.py ; python run_threshold_sweep.py | 4 + 3 min | hard-rule forecaster; tune tau on seeds 101-130 and report held-out seeds 1-30; includes S3-soft control |
 | python run_herding_test.py | 3 min | herding, S5 vs S2 |
 | python run_sensitivity_salib.py morris ; ... sobol 128 (re-run until done) | 3 + 12 min | SALib sensitivity, 8 inputs incl. beds |
 | python run_oat_joint.py oat ; python run_oat_joint.py joint | 6 + 2 min | one-at-a-time, then joint (Latin hypercube) |
@@ -42,7 +42,8 @@ referral_sim_core.py, run_experiments_E1_E2_E4.py, test_referral_sim.py
 
 ## Prototype (prototype/)
 Dashboard (http://localhost:8501): capacity map with hospital names, staffed and free beds, report age, and a cyan ring for facilities
-loaded from the register; referring places come from the API (`/origins`); recommendations show the reason for each score; the results tab
+loaded from the register; referring places come from the API (`/origins`); recommendations can use S3, S3-soft, or the LightGBM S4h
+forecast (S4h requires trained `models/predictors_load0.7_ref0.1.pkl` and matching LightGBM model); the results tab
 shows the generated figures and tables from `results/`. Data preparation is in `prototype/dash_data.py` (unit-tested).
 `python start.py` runs API (http://localhost:8000/docs) + dashboard (http://localhost:8501) on SQLite.
 Register data: `python prototype/load_register.py <register.xlsx>` (fill blank coordinates in prototype/register_coordinates.csv first).

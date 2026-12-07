@@ -151,12 +151,22 @@ with tab2:
     if origins:
         need = st.selectbox("Bed type needed", list(dd.NEEDS), key="rec_need")
         origin = st.selectbox("Referring facility", [item["name"] for item in origins])
+        strategy = st.selectbox(
+            "Recommendation rule",
+            ["S3", "S3-soft", "S4h"],
+            format_func=lambda value: {
+                "S3": "S3: hard capacity rule",
+                "S3-soft": "S3-soft: continuous capacity score",
+                "S4h": "S4h: LightGBM forecast",
+            }[value],
+            key="rec_strategy",
+        )
         if st.button("Rank hospitals"):
             try:
                 with st.spinner("Getting recommendations..."):
                     response = requests.post(
                         f"{API.rstrip('/')}/recommend",
-                        json=dict(need=need, origin=origin),
+                        json=dict(need=need, origin=origin, strategy=strategy),
                         timeout=API_TIMEOUT,
                     )
                 if response.ok:

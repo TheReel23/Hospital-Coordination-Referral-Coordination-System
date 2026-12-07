@@ -64,6 +64,96 @@ def test_rank_db_equals_core_rank_on_synthetic_network():
         assert [x["dest"] for x in a] == [x["dest"] for x in b]
 
 
+def test_s3_soft_rank_db_matches_simulator_choice():
+    rnd = random.Random(2)
+    cfg = Config(N=6, compliance=0.8)
+    sim = Sim(cfg, 2, "S3-soft")
+    ti, origin, now = 0, 3, 5.0
+    sim.ptype, sim.comply, sim.rej = [ti], [0.0], [0]
+    sim.rep_free = [[rnd.randint(0, CAP[d][t]) for t in range(3)] for d in range(ND)]
+    sim.intr = [[rnd.randint(0, 3) for t in range(3)] for d in range(ND)]
+    sim.inflt = [[rnd.randint(0, 3) for t in range(3)] for d in range(ND)]
+    sim.rep_time = [0.0] * ND
+    expected, _ = sim.choose(0, origin, now)
+
+    facilities = [
+        dict(id=i, name=d[0], lat=d[1], lon=d[2],
+             beds=dict(general=d[3][0], icu=d[3][1], obstetric=d[3][2]))
+        for i, d in enumerate(DESTS)
+    ]
+    reported = {d: sim.rep_free[d][ti] for d in range(ND)}
+    inflight = {d: sim.intr[d][ti] + sim.inflt[d][ti] for d in range(ND)}
+    ranked = recommender.rank_db(
+        "general", (ORIGINS[origin][1], ORIGINS[origin][2]), facilities,
+        reported, inflight, cfg=cfg, strategy="S3-soft",
+    )
+    assert ranked[0]["dest"] == expected
+
+
+def test_s4h_rank_db_matches_simulator_choice():
+    class FakeBooster:
+        def predict_proba(self, rows):
+            free_fraction = rows[0][5]
+            probability = min(0.95, max(0.05, 0.15 + 0.8 * free_fraction))
+            return [[1.0 - probability, probability]]
+
+    class FakePredictor:
+        def __init__(self):
+            self.hgb = FakeBooster()
+            self._memo = {}
+
+    rnd = random.Random(3)
+    cfg = Config(N=6, compliance=0.8)
+    predictor = FakePredictor()
+    sim = Sim(cfg, 3, "S4h", pred=predictor)
+    ti, origin, now = 0, 3, 5.0
+    sim.ptype, sim.comply, sim.rej = [ti], [0.0], [0]
+    sim.rep_free = [[rnd.randint(0, CAP[d][t]) for t in range(3)] for d in range(ND)]
+    sim.intr = [[rnd.randint(0, 3) for t in range(3)] for d in range(ND)]
+    sim.inflt = [[rnd.randint(0, 3) for t in range(3)] for d in range(ND)]
+    sim.rep_time = [0.0] * ND
+    expected, _ = sim.choose(0, origin, now)
+
+    facilities = [
+        dict(id=i, name=d[0], lat=d[1], lon=d[2],
+             beds=dict(general=d[3][0], icu=d[3][1], obstetric=d[3][2]))
+        for i, d in enumerate(DESTS)
+    ]
+    reported = {d: sim.rep_free[d][ti] for d in range(ND)}
+    inflight = {d: sim.intr[d][ti] + sim.inflt[d][ti] for d in range(ND)}
+    ranked = recommender.rank_db(
+        "general", (ORIGINS[origin][1], ORIGINS[origin][2]), facilities,
+        reported, inflight, cfg=cfg, strategy="S4h", report_ages={d: now for d in range(ND)},
+        predictor=predictor, hour_of_day=now,
+    )
+    assert ranked[0]["dest"] == expected
+    assert "probability" in ranked[0]["reason"]
+
+
+def test_api_accepts_s4h_strategy_with_loaded_model():
+    class FakeBooster:
+        def predict_proba(self, rows):
+            return [[0.4, 0.6]]
+
+    class FakePredictor:
+        def __init__(self):
+            self.hgb = FakeBooster()
+            self._memo = {}
+
+    previous = api._forecast_predictor
+    api._forecast_predictor = FakePredictor()
+    try:
+        with TestClient(api.app) as client:
+            response = client.post(
+                "/recommend",
+                json=dict(need="general", origin="Gorkha", strategy="S4h"),
+            )
+        assert response.status_code == 200
+        assert response.json() and "estimated probability" in response.json()[0]["reason"]
+    finally:
+        api._forecast_predictor = previous
+
+
 def test_nearby_and_osrm_matrix_parse():
     import routing
     with TestClient(api.app) as c:

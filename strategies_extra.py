@@ -1,6 +1,7 @@
-"""Extra strategies, added without touching referral_sim_core.py.
+"""Extra strategies.
 
 S4h-hard = LightGBM forecast with S3's hard-threshold scoring (separates forecasting from the scoring rule).
+S3-soft = S3's report-based free-bed estimate with a continuous free-capacity fraction score, no forecaster.
 S6 = static-prior baseline: NO capacity reports and no in-flight tracking. Each hospital pool is scored by
 P(at least one bed free) from an Erlang-B loss model at the configured offered load, using the same soft rule
 as S4g/S4h (score = travel + pen * (1 - P_free)). It separates 'knowing the network layout' from

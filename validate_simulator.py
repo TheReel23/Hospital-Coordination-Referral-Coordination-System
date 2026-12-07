@@ -57,8 +57,9 @@ def travel_table():
 def calibrated():
     specs = [("S0", "S0", {}), ("S2", "S2", dict(N=6)), ("S3", "S3", dict(N=6)), ("S5", "S5", dict(N=6)), ("S5-noinfo", "S5", dict(N=6, p_miss=1.0))]
     rows = []
-    scen = [("sim default", {}), ("register base (load 0.8, ref_share 0.10)", dict(offered_load=0.8, ref_share=0.10)),
-            ("ref_share 0.05", dict(ref_share=0.05)), ("ref_share 0.25", dict(ref_share=0.25)), ("ref_share 0.40 (sim)", dict(ref_share=0.40))]
+    scen = [("register ref_share base (load 0.7)", {}), ("register base (load 0.8, ref_share 0.10)", dict(offered_load=0.8, ref_share=0.10)),
+            ("ref_share 0.05", dict(ref_share=0.05)), ("ref_share 0.25", dict(ref_share=0.25)),
+            ("ref_share 0.40 (sensitivity)", dict(ref_share=0.40))]
     for name, kw in scen:
         rr = {lab: np.array([SimPySim(replace(Config(), **kw, **sk), sd, S).run()['rerefer'] for sd in range(1, 31)]) for lab, S, sk in specs}
         row = dict(scenario=name, rerefer_nearest=rr['S0'].mean())

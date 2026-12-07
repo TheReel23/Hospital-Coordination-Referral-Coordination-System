@@ -138,7 +138,7 @@ def test_recommend_flow_shows_reason_and_posts_selected_values():
     with stubs() as rec:
         run()
         sent = rec.kinds("post")[0][1][1]
-        assert sent == dict(need="general", origin=ORIGINS[0][0])
+        assert sent == dict(need="general", origin=ORIGINS[0][0], strategy="S3")
         ok = rec.kinds("success")[0][1][0]; assert "Suggested first" in ok and "estimated" in ok
         tbl = [c for c in rec.kinds("dataframe") if isinstance(c[1][0], pd.DataFrame) and "Why" in c[1][0].columns]
         assert tbl and "dest" not in tbl[0][1][0].columns

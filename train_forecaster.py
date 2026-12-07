@@ -3,10 +3,10 @@
 Training data = probe rows logged by the simulator (features at decision time,
 label = was >=1 bed free h hours later). Training seeds (101-130) are disjoint from
 evaluation seeds (1-30), so E3 is not scored on its own training data.
-Usage: python train_forecaster.py [offered_load]  (default 0.7; one model per demand level).
-Outputs ./models/predictors[_loadX].pkl and ./results/forecaster_eval.csv.
+Usage: python train_forecaster.py [offered_load] [referral_share] (defaults: 0.7, register base).
+Outputs share/load-specific model files and ./results/forecaster_eval_loadX_refY.csv.
 """
-import sys, os, pickle, time
+import sys, os, pickle, time, glob
 sys.path.insert(0, '.')
 from multiprocessing import Pool
 from dataclasses import replace
@@ -25,12 +25,13 @@ FEATS = ["rep", "age", "delta", "adj", "cap", "frac", "sin_h", "cos_h", "is_G", 
 
 
 LOAD = float(sys.argv[1]) if len(sys.argv) > 1 else Config().offered_load
-SUF = '' if LOAD == Config().offered_load else f'_load{LOAD}'
+REF_SHARE = float(sys.argv[2]) if len(sys.argv) > 2 else Config().ref_share
+SUF = f'_load{LOAD:g}_ref{REF_SHARE:g}'
 
 
 def gen(a):
     seed, N, p = a
-    cfg = replace(Config(), N=N, p_miss=p, offered_load=LOAD)
+    cfg = replace(Config(), N=N, p_miss=p, offered_load=LOAD, ref_share=REF_SHARE)
     s = SimPySim(cfg, seed, "S2", log=True); s.run()
     rows = [r for r in s.logrows if r[1] is not None]
     return [r[0] + [r[1], seed, N, p] for r in rows]
@@ -77,12 +78,20 @@ def main():
     pred["Decay (S4a)"] = np.clip(np.clip(e, 0, te.cap.values), 0, 1) * 0.98 + 0.01
     rows = []
     for k, v in pred.items():
-        rows.append(dict(model=k, auc=roc_auc_score(yt, v), brier=brier_score_loss(yt, v), logloss=log_loss(yt, v)))
+        rows.append(dict(model=k, offered_load=LOAD, ref_share=REF_SHARE,
+                         auc=roc_auc_score(yt, v), brier=brier_score_loss(yt, v), logloss=log_loss(yt, v)))
         for N in N_GRID:
             m = (te.N == N).values
-            rows.append(dict(model=k, N=N, auc=roc_auc_score(yt[m], v[m]), brier=brier_score_loss(yt[m], v[m]), logloss=log_loss(yt[m], v[m])))
+            rows.append(dict(model=k, offered_load=LOAD, ref_share=REF_SHARE, N=N,
+                             auc=roc_auc_score(yt[m], v[m]), brier=brier_score_loss(yt[m], v[m]),
+                             logloss=log_loss(yt[m], v[m])))
     ev = pd.DataFrame(rows)
     ev.to_csv(f"{OUT}/forecaster_eval{SUF}.csv", index=False)
+    eval_files = sorted(glob.glob(f"{OUT}/forecaster_eval_load*_ref*.csv"))
+    if eval_files:
+        pd.concat([pd.read_csv(path) for path in eval_files], ignore_index=True).to_csv(
+            f"{OUT}/forecaster_eval.csv", index=False
+        )
     print(ev[ev.N.isna()].round(4).to_string(index=False))
     imp = pd.Series(gbm.feature_importances_, FEATS).sort_values(ascending=False)
     print("importance:", imp.to_dict())

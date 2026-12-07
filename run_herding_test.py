@@ -9,11 +9,16 @@ from herding import HerdSim
 
 SEEDS = range(1, 21)
 rows = []
-for N in (1, 6, 24, 72, 168):
-    res = {S: [HerdSim(replace(Config(), N=N), s, S).run() for s in SEEDS] for S in ("S2", "S5")}
-    for k in ("herd", "rerefer", "occ_cv"):
-        a = np.array([r[k] for r in res["S2"]]); b = np.array([r[k] for r in res["S5"]]); d = b - a
-        rows.append(dict(N=N, metric=k, S2=a.mean(), S5=b.mean(), diff_S5_minus_S2=d.mean(), ci95=1.96 * d.std(ddof=1) / np.sqrt(len(d))))
-ref = {S: np.mean([HerdSim(Config(), s, S).run()["herd"] for s in SEEDS]) for S in ("S0",)}
+for ref_share in REF_SHARES:
+    for N in (1, 6, 24, 72, 168):
+        cfg = replace(Config(), N=N, ref_share=ref_share)
+        res = {S: [HerdSim(cfg, s, S).run() for s in SEEDS] for S in ("S2", "S5")}
+        for k in ("herd", "rerefer", "occ_cv"):
+            a = np.array([r[k] for r in res["S2"]]); b = np.array([r[k] for r in res["S5"]]); d = b - a
+            rows.append(dict(ref_share=ref_share, N=N, metric=k, S2=a.mean(), S5=b.mean(),
+                             diff_S5_minus_S2=d.mean(), ci95=1.96 * d.std(ddof=1) / np.sqrt(len(d))))
+ref = {share: np.mean([HerdSim(replace(Config(), ref_share=share), s, "S0").run()["herd"] for s in SEEDS])
+       for share in REF_SHARES}
 out = pd.DataFrame(rows); out.to_csv("./results/herding_test.csv", index=False)
-print("S0 (nearest) herd index:", round(ref["S0"], 3)); print(out.round(3).to_string(index=False))
+print("S0 (nearest) herd index:", {share: round(value, 3) for share, value in ref.items()})
+print(out.round(3).to_string(index=False))

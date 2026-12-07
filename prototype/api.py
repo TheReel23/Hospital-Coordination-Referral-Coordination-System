@@ -10,6 +10,7 @@ from sqlalchemy import text
 import store, seed, recommender, routing
 from recommender import NEEDS
 from referral_sim_core import ORIGINS, _hav
+from predictors_io import load_predictors
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -20,6 +21,7 @@ async def lifespan(_app):
 app = FastAPI(title="Gandaki referral recommender (prototype, synthetic data)", lifespan=lifespan)
 ORIGIN_XY = {o[0]: (o[1], o[2]) for o in ORIGINS}
 FHIR = "http://example.org/fhir/StructureDefinition/"
+_forecast_predictor = None
 
 
 class FreeBeds(BaseModel):
@@ -35,6 +37,7 @@ class CapacityIn(BaseModel):
 class RecommendIn(BaseModel):
     need: str
     origin: str
+    strategy: str = "S3"
     rejected: List[int] = []
     from_facility: Optional[int] = None       # set after a rejection: re-referral starts from there
 
@@ -44,6 +47,8 @@ class RecommendIn(BaseModel):
             raise ValueError(f"need must be one of {list(NEEDS)}")
         if self.origin not in ORIGIN_XY:
             raise ValueError("unknown origin")
+        if self.strategy not in ("S3", "S3-soft", "S4h"):
+            raise ValueError("strategy must be one of S3, S3-soft, S4h")
         return self
 
 
@@ -84,16 +89,19 @@ def _facs_with_state(s):
 
 
 def _state(s, need):
-    """Latest reported free beds and in-flight referrals per facility, for one bed type."""
+    """Latest reports, report ages and in-flight referrals per facility, for one bed type."""
     reported, inflight = {}, {}
+    report_ages = {}
+    now = store._utcnow()
     for f in s.query(store.Facility).all():
         u = s.query(store.CapacityUpdate).filter_by(facility_id=f.id).order_by(store.CapacityUpdate.ts.desc()).first()
         if u:
             reported[f.id] = u.free[need]
+            report_ages[f.id] = max(0.0, (now - u.ts).total_seconds() / 3600.0)
         since = u.ts if u else dt.datetime.min
         inflight[f.id] = s.query(store.Referral).filter(store.Referral.facility_id == f.id, store.Referral.need == need,
                                                         store.Referral.status == "active", store.Referral.created >= since).count()
-    return reported, inflight
+    return reported, inflight, report_ages
 
 
 @app.get("/health")
@@ -144,7 +152,7 @@ def post_capacity(u: CapacityIn):
 def recommend(q: RecommendIn):
     with store.Session() as s:
         facs = _facs(s)
-        reported, inflight = _state(s, q.need)
+        reported, inflight, report_ages = _state(s, q.need)
     start = ORIGIN_XY[q.origin]
     if q.from_facility is not None:
         f0 = next((f for f in facs if f["id"] == q.from_facility), None)
@@ -154,7 +162,33 @@ def recommend(q: RecommendIn):
     fn = recommender.haversine_hours
     if matrix:
         fn = routing.make_travel_fn(matrix, {v: k for k, v in ORIGIN_XY.items()}, {(f["lat"], f["lon"]): f["name"] for f in facs})
-    return recommender.rank_db(q.need, start, facs, reported, inflight, rejected=set(q.rejected), travel_fn=fn)
+    predictor = None
+    if q.strategy == "S4h":
+        global _forecast_predictor
+        if _forecast_predictor is None:
+            try:
+                _forecast_predictor = load_predictors()
+            except FileNotFoundError as error:
+                raise HTTPException(
+                    503,
+                    "S4h forecaster is not trained. Run `python train_forecaster.py` before selecting S4h.",
+                ) from error
+        predictor = _forecast_predictor
+    nepal_time = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=45)
+    hour_of_day = nepal_time.hour + nepal_time.minute / 60.0 + nepal_time.second / 3600.0
+    return recommender.rank_db(
+        q.need,
+        start,
+        facs,
+        reported,
+        inflight,
+        rejected=set(q.rejected),
+        travel_fn=fn,
+        strategy=q.strategy,
+        report_ages=report_ages,
+        predictor=predictor,
+        hour_of_day=hour_of_day,
+    )
 
 
 @app.post("/referrals", status_code=201)

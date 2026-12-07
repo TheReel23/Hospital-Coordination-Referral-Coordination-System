@@ -1,18 +1,81 @@
-"""E3f: is the S4h-hard result an artifact of the 0.5 threshold? Sweep tau (route only to hospitals with P(free) >= tau).
-N=6, load 0.7, 30 seeds. Compare with S3 (same hard rule, no forecast) and S4h (soft rule). Output ./results/E3f_threshold_sweep.csv"""
-import sys; sys.path.insert(0, '.')
-import numpy as np, pandas as pd
+"""Tune the S4h hard-rule probability cutoff on seeds 101-130, then report on seeds 1-30.
+
+The cutoff is selected at the register referral share (0.10) and then held fixed
+for both the register case and the 0.40 sensitivity case.
+"""
+import numpy as np
+import pandas as pd
 from dataclasses import replace
-from referral_sim_core import *
+
+from referral_sim_core import Config, REF_SHARES, REGISTER_REF_SHARE
 from strategies_extra import PriorSim
 from predictors_io import load_predictors
-pred = load_predictors(); cfg = replace(Config(), N=6); seeds = range(1, 31)
-s0 = np.array([PriorSim(Config(), s, "S0").run()['rerefer'] for s in seeds])
-rows = []
-for tau in (0.5, 0.8, 0.9, 0.95, 0.98):
-    r = np.array([PriorSim(cfg, s, "S4h-hard", pred=pred, tau=tau).run()['rerefer'] for s in seeds])
-    rows.append(dict(rule=f'S4h-hard tau={tau}', V=(s0 - r).mean(), ci=1.96 * (s0 - r).std(ddof=1) / 30 ** .5))
-for lab, S in (('S3 (hard, reports+in-flight)', 'S3'), ('S4h (soft probability score)', 'S4h')):
-    r = np.array([PriorSim(cfg, s, S, pred=pred).run()['rerefer'] for s in seeds])
-    rows.append(dict(rule=lab, V=(s0 - r).mean(), ci=1.96 * (s0 - r).std(ddof=1) / 30 ** .5))
-df = pd.DataFrame(rows); df.to_csv('./results/E3f_threshold_sweep.csv', index=False); print(df.round(3).to_string(index=False))
+
+TAUS = (0.5, 0.8, 0.9, 0.95, 0.98)
+TUNE_SEEDS = range(101, 131)
+EVAL_SEEDS = range(1, 31)
+N = 6
+
+
+def values(strategy, cfg, seeds, pred=None, tau=0.5):
+    return np.array([
+        PriorSim(cfg, seed, strategy, pred=pred, tau=tau).run()["rerefer"]
+        for seed in seeds
+    ])
+
+
+def ci(values):
+    return 1.96 * values.std(ddof=1) / np.sqrt(len(values))
+
+
+def main():
+    base_cfg = replace(Config(), N=N, ref_share=REGISTER_REF_SHARE)
+    base_pred = load_predictors(ref_share=REGISTER_REF_SHARE)
+    tune_s0 = values("S0", base_cfg, TUNE_SEEDS)
+    tuned = []
+    for tau in TAUS:
+        rereref = values("S4h-hard", base_cfg, TUNE_SEEDS, base_pred, tau)
+        gain = tune_s0 - rereref
+        tuned.append((gain.mean(), tau, rereref.mean(), ci(gain)))
+    best_v, best_tau, _, _ = max(tuned, key=lambda row: (row[0], -row[1]))
+    print(f"selected tau={best_tau:g} on seeds 101-130 at ref_share={REGISTER_REF_SHARE:g}; V={best_v:.4f}")
+
+    rows = []
+    for ref_share in REF_SHARES:
+        cfg = replace(Config(), N=N, ref_share=ref_share)
+        pred = load_predictors(ref_share=ref_share)
+        s0 = values("S0", cfg, EVAL_SEEDS)
+        s3 = values("S3", cfg, EVAL_SEEDS)
+        strategies = [
+            ("S3 hard", "S3", None, 0.5),
+            ("S3 soft-score control", "S3-soft", None, 0.5),
+            (f"S4h hard, tuned tau={best_tau:g}", "S4h-hard", pred, best_tau),
+            ("S4h soft probability score", "S4h", pred, 0.5),
+        ]
+        for label, strategy, model, tau in strategies:
+            rereref = values(strategy, cfg, EVAL_SEEDS, model, tau)
+            gain = s0 - rereref
+            row = dict(
+                ref_share=ref_share,
+                rule=label,
+                selected_tau=best_tau,
+                tune_ref_share=REGISTER_REF_SHARE,
+                tune_seeds="101-130",
+                eval_seeds="1-30",
+                V=gain.mean(),
+                ci=ci(gain),
+                rerefer=rereref.mean(),
+                vs_S3=(s3 - rereref).mean(),
+                vs_S3_ci=ci(s3 - rereref),
+            )
+            if strategy == "S4h-hard" and ref_share == REGISTER_REF_SHARE:
+                row["tune_V"] = best_v
+            rows.append(row)
+
+    result = pd.DataFrame(rows)
+    result.to_csv("./results/E3f_threshold_sweep.csv", index=False)
+    print(result.round(3).to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()

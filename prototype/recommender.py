@@ -3,7 +3,19 @@ patients, hard penalty when the estimate is below 1+reserve); test_prototype.py 
 hospital as Sim.choose, so what is evaluated is what is served."""
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from referral_sim_core import (Config, TYPES, TIDX, CAP, ORIGINS, DESTS, NO, ND, BASE_TT, PROVIDERS)
+from referral_sim_core import (
+    Config,
+    TYPES,
+    TIDX,
+    CAP,
+    ORIGINS,
+    DESTS,
+    NO,
+    ND,
+    BASE_TT,
+    PROVIDERS,
+    forecast_free_probability,
+)
 
 CFG = Config()
 NEEDS = {"general": 0, "icu": 1, "obstetric": 2}
@@ -45,15 +57,53 @@ def haversine_hours(o_xy, d_xy):
     return _hav(o_xy, d_xy) * DETOUR / SPEED
 
 
-def rank_db(need, origin_xy, facilities, reported, inflight, rejected=(), cfg=CFG, travel_fn=haversine_hours):
-    """facilities: dicts with id, name, lat, lon, beds{need: staffed}. Same rule as rank(): travel + pen if est < 1+reserve."""
+def rank_db(
+    need,
+    origin_xy,
+    facilities,
+    reported,
+    inflight,
+    rejected=(),
+    cfg=CFG,
+    travel_fn=haversine_hours,
+    strategy="S3",
+    report_ages=None,
+    predictor=None,
+    hour_of_day=0.0,
+):
+    """Rank DB facilities with S3, S3-soft, or the S4h forecast score."""
+    if strategy not in ("S3", "S3-soft", "S4h"):
+        raise ValueError(f"unsupported recommendation strategy: {strategy}")
+    if strategy == "S4h" and predictor is None:
+        raise ValueError("S4h requires a loaded forecaster")
+    report_ages = report_ages or {}
+    ti = NEEDS[need]
     out = []
     for f in facilities:
         if f["id"] in rejected or f["beds"].get(need, 0) <= 0:
             continue
         tt = travel_fn(origin_xy, (f["lat"], f["lon"])) * cfg.k_inflate + cfg.comm_delay_min / 60.0
         est = reported.get(f["id"], f["beds"][need]) - inflight.get(f["id"], 0)
-        score = tt + (cfg.pen if est < 1 + cfg.reserve else 0.0)
+        if strategy == "S3":
+            score = tt + (cfg.pen if est < 1 + cfg.reserve else 0.0)
+            reason = reason_text(est, cfg)
+        elif strategy == "S3-soft":
+            free_share = min(1.0, max(0.0, est / f["beds"][need]))
+            score = tt + cfg.pen * (1.0 - free_share)
+            reason = f"{free_share:.0%} of staffed capacity estimated free (soft score)"
+        else:
+            probability = forecast_free_probability(
+                predictor,
+                reported.get(f["id"], f["beds"][need]),
+                report_ages.get(f["id"], 0.0),
+                tt,
+                inflight.get(f["id"], 0),
+                f["beds"][need],
+                (hour_of_day + tt) % 24,
+                f["id"] * 3 + ti,
+            )
+            score = tt + cfg.pen * (1.0 - probability)
+            reason = f"{probability:.0%} estimated probability of at least one free bed"
         out.append(dict(dest=f["id"], name=f["name"], travel_h=round(tt, 2), est_free=est, score=round(score, 3),
-                        reason=reason_text(est, cfg)))
+                        reason=reason))
     return sorted(out, key=lambda r: (r["score"], r["dest"]))
