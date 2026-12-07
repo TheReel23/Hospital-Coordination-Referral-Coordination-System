@@ -22,7 +22,7 @@ class Rec:
     def kinds(self, k): return [c for c in self.calls if c[0] == k]
 
 
-def install(rec, api_down=False, post_status=200, empty_ranking=False, free=None):
+def install(rec, api_down=False, origins_missing=False, post_status=200, empty_ranking=False, free=None):
     facs = [dict(id=i, name=n, lat=la, lon=lo, beds=dict(general=b[0], icu=b[1], obstetric=b[2]),
                  source="register OPERATING; beds reported" if i < 2 else "ASSUMED",
                  free=(free or {}).get(i), reported_age_h=0.4 if (free or {}).get(i) else None)
@@ -30,16 +30,21 @@ def install(rec, api_down=False, post_status=200, empty_ranking=False, free=None
     origins = [dict(name=o[0], lat=o[1], lon=o[2]) for o in ORIGINS]
 
     class Resp:
-        def __init__(s, data, ok=True, text=""): s._d, s.ok, s.text, s.status_code = data, ok, text, 200 if ok else 422
+        def __init__(s, data, ok=True, text="", status_code=None):
+            s._d, s.ok, s.text, s.status_code = data, ok, text, status_code or (200 if ok else 422)
         def json(s): return s._d
         def raise_for_status(s):
-            if not s.ok: raise RuntimeError("http error")
+            if not s.ok:
+                error = getattr(req, "HTTPError", RuntimeError)
+                raise error(s.text or "http error")
 
     req = REAL_REQUESTS if REAL_REQUESTS is not None else types.ModuleType("requests")
     def get(url, timeout=None):
         if api_down:
             error = getattr(req, "ConnectionError", ConnectionError)
             raise error("refused")
+        if origins_missing and url.endswith("/origins"):
+            return Resp(None, ok=False, text="404 Not Found", status_code=404)
         return Resp(facs if url.endswith("/facilities") else origins)
     def post(url, json=None, timeout=None):
         rec.log("post", url, json)
@@ -142,6 +147,11 @@ def test_recommend_flow_shows_reason_and_posts_selected_values():
 def test_error_paths_do_not_crash():
     with stubs(api_down=True) as rec:
         run(); assert len(rec.kinds("error")) == 2 and not rec.kinds("pydeck_chart")      # map tab and recommend tab each explain it
+    with stubs(origins_missing=True) as rec:
+        run()
+        assert len(rec.kinds("pydeck_chart")) == 1
+        assert any("referring places" in str(c).lower() for c in rec.kinds("warning"))
+        assert len(rec.kinds("error")) == 1
     with stubs(post_status=422) as rec:
         run(); assert any("bad need" in str(c) for c in rec.kinds("error"))
     with stubs(empty_ranking=True) as rec:

@@ -30,17 +30,26 @@ def api_get(path):
 
 
 def api_down(error):
-    st.error(f"Could not reach API at {API}: {error}")
+    st.error(f"API request failed at {API}: {error}")
 
 
 tab1, tab2, tab3 = st.tabs(["Capacity map", "Recommend", "Experiment results"])
 
 with tab1:
+    facs, origins = [], []
     try:
-        facs, origins = api_get("/facilities"), api_get("/origins")
+        facs = api_get("/facilities")
     except requests.RequestException as error:
         api_down(error)
-        facs, origins = [], []
+
+    if facs:
+        try:
+            origins = api_get("/origins")
+        except requests.RequestException as error:
+            st.warning(
+                f"Referring places are unavailable from the API ({error}); "
+                "the capacity map will load without their markers."
+            )
 
     if facs:
         need = st.selectbox("Bed type", dd.NEEDS, key="map_need")
