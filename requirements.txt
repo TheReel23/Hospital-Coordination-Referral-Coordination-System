@@ -11,7 +11,11 @@ pydantic
 sqlalchemy
 psycopg2-binary
 streamlit
-plotly
+pydeck
 requests
 httpx
 pytest
+fhir.resources
+matplotlib
+openpyxl
+tabulate

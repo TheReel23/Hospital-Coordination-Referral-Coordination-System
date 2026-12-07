@@ -1,5 +1,5 @@
 import sys, os, tempfile, random
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/t.db"
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/t.db")
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..'))
 from fastapi.testclient import TestClient
@@ -22,8 +22,17 @@ def test_recommender_matches_simulator_choice():
         d_sim, _ = sim.choose(0, o, 10.0)
         rep = {d: sim.rep_free[d][ti] for d in range(ND)}
         fl = {d: sim.intr[d][ti] + sim.inflt[d][ti] for d in range(ND)}
-        best = recommender.rank(list(recommender.NEEDS)[ti], o, rep, fl)[0]["dest"]
+        ranked = recommender.rank(list(recommender.NEEDS)[ti], o, rep, fl)
+        assert all(row["reason"] for row in ranked)
+        best = ranked[0]["dest"]
         assert best == d_sim
+
+
+def test_reason_text_explains_capacity_and_penalty():
+    assert "no free bed estimated" in recommender.reason_text(0)
+    assert "+48 h penalty" in recommender.reason_text(0)
+    assert recommender.reason_text(1) == "about 1 free bed estimated"
+    assert recommender.reason_text(2) == "about 2 free beds estimated"
 
 
 def test_api_flow():
@@ -35,9 +44,54 @@ def test_api_flow():
         assert bad.status_code == 422                                     # more free than staffed
         assert c.post("/recommend", json=dict(need="bogus", origin="Gorkha")).status_code == 422
         r = c.post("/recommend", json=dict(need="icu", origin="Gorkha")).json()
-        assert r and all(x["name"] for x in r) and r == sorted(r, key=lambda x: x["score"])
+        assert r and all(x["name"] and x["reason"] for x in r) and r == sorted(r, key=lambda x: x["score"])
         ref = c.post("/referrals", json=dict(need="icu", origin="Gorkha", facility_id=r[0]["dest"]))
         assert ref.status_code == 201 and ref.json()["resourceType"] == "ServiceRequest"
         assert c.get("/fhir/Location/0").json()["resourceType"] == "Location"
         r2 = c.post("/recommend", json=dict(need="icu", origin="Gorkha", rejected=[r[0]["dest"]])).json()
         assert r[0]["dest"] not in [x["dest"] for x in r2]
+
+
+def test_rank_db_equals_core_rank_on_synthetic_network():
+    from recommender import rank, rank_db
+    facs = [dict(id=i, name=d[0], lat=d[1], lon=d[2], beds=dict(general=d[3][0], icu=d[3][1], obstetric=d[3][2])) for i, d in enumerate(DESTS)]
+    rnd = random.Random(1)
+    for _ in range(100):
+        need, o = rnd.choice(list(recommender.NEEDS)), rnd.randrange(NO)
+        ti = recommender.NEEDS[need]
+        rep = {d: rnd.randint(0, CAP[d][ti]) for d in range(ND)}; fl = {d: rnd.randint(0, 3) for d in range(ND)}
+        a = rank(need, o, rep, fl); b = rank_db(need, (ORIGINS[o][1], ORIGINS[o][2]), facs, rep, fl)
+        assert [x["dest"] for x in a] == [x["dest"] for x in b]
+
+
+def test_nearby_and_osrm_matrix_parse():
+    import routing
+    with TestClient(api.app) as c:
+        r = c.get("/facilities/nearby", params=dict(lat=28.21, lon=83.99, km=10)).json()
+        assert r and r[0]["km"] <= 10
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"durations": [[3600.0, 7200.0]]}
+    m = routing.osrm_table("http://x", [("A", 28.0, 84.0)], [("H1", 28.1, 84.1), ("H2", 28.2, 84.2)], get=lambda *a, **k: R())
+    assert m == {("A", "H1"): 1.0, ("A", "H2"): 2.0}
+
+
+def test_origins_state_and_reason():
+    """Dashboard contract: origins, latest facility reports, and recommendation explanations."""
+    with TestClient(api.app) as c:
+        origins = c.get("/origins").json()
+        assert [item["name"] for item in origins] == [item[0] for item in ORIGINS]
+        assert all("lat" in item and "lon" in item for item in origins)
+        posted = c.post(
+            "/capacity-updates",
+            json=dict(facility_id=1, free=dict(general=7, icu=0, obstetric=1)),
+        )
+        assert posted.status_code == 201
+        facility = next(item for item in c.get("/facilities").json() if item["id"] == 1)
+        assert facility["free"]["general"] == 7
+        assert 0 <= facility["reported_age_h"] < 0.05
+        recommendations = c.post(
+            "/recommend",
+            json=dict(need="general", origin=ORIGINS[0][0]),
+        ).json()
+        assert recommendations and all(item["reason"] for item in recommendations)

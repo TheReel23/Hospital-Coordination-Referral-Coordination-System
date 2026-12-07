@@ -3,7 +3,8 @@
 Training data = probe rows logged by the simulator (features at decision time,
 label = was >=1 bed free h hours later). Training seeds (101-130) are disjoint from
 evaluation seeds (1-30), so E3 is not scored on its own training data.
-Outputs ./models/predictors.pkl and ./results/forecaster_eval.csv.
+Usage: python train_forecaster.py [offered_load]  (default 0.7; one model per demand level).
+Outputs ./models/predictors[_loadX].pkl and ./results/forecaster_eval.csv.
 """
 import sys, os, pickle, time
 sys.path.insert(0, '.')
@@ -23,9 +24,13 @@ N_GRID, P_GRID = (1, 3, 6, 12, 24, 72, 168), (0.0, 0.3)
 FEATS = ["rep", "age", "delta", "adj", "cap", "frac", "sin_h", "cos_h", "is_G", "is_I", "is_O"]
 
 
+LOAD = float(sys.argv[1]) if len(sys.argv) > 1 else Config().offered_load
+SUF = '' if LOAD == Config().offered_load else f'_load{LOAD}'
+
+
 def gen(a):
     seed, N, p = a
-    cfg = replace(Config(), N=N, p_miss=p)
+    cfg = replace(Config(), N=N, p_miss=p, offered_load=LOAD)
     s = SimPySim(cfg, seed, "S2", log=True); s.run()
     rows = [r for r in s.logrows if r[1] is not None]
     return [r[0] + [r[1], seed, N, p] for r in rows]
@@ -53,12 +58,12 @@ def main():
     lr = LogisticRegression(max_iter=1000).fit((X - mu) / sc, y)
 
     p = Predictors()
-    p.fbar = [[CAP[d][ti] * (1 - Config().offered_load) for ti in range(3)] for d in range(ND)]
+    p.fbar = [[CAP[d][ti] * (1 - LOAD) for ti in range(3)] for d in range(ND)]
     p.lr = (mu.tolist(), sc.tolist(), lr.coef_[0].tolist(), float(lr.intercept_[0]))
     p.hgb = gbm
-    with open(f"{MOD}/predictors.pkl", "wb") as f:
+    with open(f"{MOD}/predictors{SUF}.pkl", "wb") as f:
         pickle.dump(p, f)
-    gbm.booster_.save_model(f"{MOD}/lightgbm_occupancy.txt")
+    gbm.booster_.save_model(f"{MOD}/lightgbm_occupancy{SUF}.txt")
 
     # held-out evaluation vs simple baselines (plan s2.3: compare LightGBM against baselines)
     Xt, yt = te[FEATS].values, te.y.values
@@ -66,7 +71,7 @@ def main():
             "Logistic": lr.predict_proba((Xt - mu) / sc)[:, 1]}
     free_now = np.clip(te.rep.values - te.adj.values, 0, None)
     pred["Persistence"] = np.clip(free_now, 0, 1) * 0.98 + 0.01
-    fb = te.cap.values * (1 - Config().offered_load)
+    fb = te.cap.values * (1 - LOAD)
     L = np.where(te.is_G == 1, LOS_DAYS["G"], np.where(te.is_I == 1, LOS_DAYS["I"], LOS_DAYS["O"])) * 24
     e = fb + (te.rep.values - te.adj.values - fb) * np.exp(-(te.age.values + te.delta.values) / L)
     pred["Decay (S4a)"] = np.clip(np.clip(e, 0, te.cap.values), 0, 1) * 0.98 + 0.01
@@ -77,7 +82,7 @@ def main():
             m = (te.N == N).values
             rows.append(dict(model=k, N=N, auc=roc_auc_score(yt[m], v[m]), brier=brier_score_loss(yt[m], v[m]), logloss=log_loss(yt[m], v[m])))
     ev = pd.DataFrame(rows)
-    ev.to_csv(f"{OUT}/forecaster_eval.csv", index=False)
+    ev.to_csv(f"{OUT}/forecaster_eval{SUF}.csv", index=False)
     print(ev[ev.N.isna()].round(4).to_string(index=False))
     imp = pd.Series(gbm.feature_importances_, FEATS).sort_values(ascending=False)
     print("importance:", imp.to_dict())

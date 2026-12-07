@@ -1,5 +1,6 @@
 """Extra strategies, added without touching referral_sim_core.py.
 
+S4h-hard = LightGBM forecast with S3's hard-threshold scoring (separates forecasting from the scoring rule).
 S6 = static-prior baseline: NO capacity reports and no in-flight tracking. Each hospital pool is scored by
 P(at least one bed free) from an Erlang-B loss model at the configured offered load, using the same soft rule
 as S4g/S4h (score = travel + pen * (1 - P_free)). It separates 'knowing the network layout' from
@@ -20,13 +21,22 @@ def erlang_b(c, A):
 class PriorSim(SimPySim):
     def __init__(self, cfg, seed, strategy, pred=None, **kw):
         self.label = strategy
-        super().__init__(cfg, seed, "S4g" if strategy == "S6" else strategy, pred=pred, **kw)
+        self.tau = kw.pop("tau", 0.5)
+        alias = {"S6": "S4g", "S4h-hard": "S3"}.get(strategy, strategy)
+        super().__init__(cfg, seed, alias, pred=pred, **kw)
         self._prior = {(d, ti): 1.0 - erlang_b(CAP[d][ti], cfg.offered_load * CAP[d][ti])
                        for d in range(ND) for ti in range(3) if CAP[d][ti] > 0}
 
     def est_free(self, d, ti, now, tt):
         if self.label == "S6":
             return self._prior[(d, ti)]
+        if self.label == "S4h-hard":                   # LightGBM probability, but scored with S3's hard-threshold rule
+            self.S = "S4h"
+            try:
+                p = super().est_free(d, ti, now, tt)
+            finally:
+                self.S = "S3"
+            return p / self.tau                        # est < 1 + reserve  <=>  P(free) < tau (reserve = 0)
         return super().est_free(d, ti, now, tt)
 
 

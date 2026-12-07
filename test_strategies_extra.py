@@ -26,3 +26,10 @@ def test_s7_ignores_reports_and_is_deterministic():
 
 def test_s7_same_arrivals_as_s0():
     assert DeadReckonSim(CFG, 1).run()["n"] == PriorSim(CFG, 1, "S0").run()["n"]
+
+def test_s4h_hard_runs_and_uses_reports():
+    from predictors_io import load_predictors
+    pred = load_predictors()
+    a = PriorSim(replace(CFG, N=6), 1, "S4h-hard", pred=pred).run()
+    b = PriorSim(replace(CFG, N=6, p_miss=1.0), 1, "S4h-hard", pred=pred).run()
+    assert a["n"] == b["n"] and 0 <= a["rerefer"] <= 1

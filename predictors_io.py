@@ -14,9 +14,11 @@ class FastBooster:
         return [[1.0 - q, q]]
 
 
-def load_predictors(model_dir="./models"):
-    with open(f"{model_dir}/predictors.pkl", "rb") as f:
+def load_predictors(model_dir="./models", load=0.7):
+    """Load the forecaster trained at the given offered load (0.7 = default model, no suffix)."""
+    suf = "" if load == 0.7 else f"_load{load}"
+    with open(f"{model_dir}/predictors{suf}.pkl", "rb") as f:
         p = pickle.load(f)
-    p.hgb = FastBooster(lgb.Booster(model_file=f"{model_dir}/lightgbm_occupancy.txt"))
+    p.hgb = FastBooster(lgb.Booster(model_file=f"{model_dir}/lightgbm_occupancy{suf}.txt"))
     p._memo = {}
     return p
